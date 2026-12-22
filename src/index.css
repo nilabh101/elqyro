@@ -1,0 +1,50 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700;750;800&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Inter', sans-serif;
+  --color-base: #090a10;
+  --color-side: #0d0f17;
+  --color-panel: #11131e;
+  --color-card: #161927;
+  --color-raised: #1b1f30;
+  --color-line: #262a3a;
+  --color-ink: #f5f5fa;
+  --color-dim: #a1a6ba;
+  --color-accent: var(--ui-accent, #a594ff);
+  --color-mint: #43d9a3;
+  --animate-enter: enter 260ms ease-out both;
+  @keyframes enter {
+    from { opacity: 0; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    color-scheme: dark;
+  }
+  body { @apply bg-base font-sans text-ink text-sm; }
+  button:not(:disabled), select { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  dialog::backdrop { background: #05060cbb; backdrop-filter: blur(4px); }
+  ::selection { background: #8875ff; color: #090a10; }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

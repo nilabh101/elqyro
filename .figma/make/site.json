@@ -1,0 +1,10 @@
+{
+  "description": "Unify games, apps, hardware insights, and customizable launch modes in one entertainment hub for gamers, streamers, and creators.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
