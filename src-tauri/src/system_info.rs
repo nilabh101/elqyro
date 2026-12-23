@@ -6,6 +6,7 @@ use sysinfo::{Disks, Networks, System};
 
 static SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
 static CPU_SAMPLE_READY: OnceLock<Mutex<bool>> = OnceLock::new();
+static NETWORKS: OnceLock<Mutex<Networks>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +21,14 @@ pub struct DiskVolume {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CpuCoreUsage {
+    pub index: usize,
+    pub name: Option<String>,
+    pub usage_percent: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemSnapshot {
     pub operating_system_name: Option<String>,
     pub operating_system_version: Option<String>,
@@ -27,7 +36,9 @@ pub struct SystemSnapshot {
     pub architecture: String,
     pub cpu_model: Option<String>,
     pub logical_processor_count: Option<usize>,
+    pub physical_core_count: Option<usize>,
     pub cpu_usage_percent: Option<f32>,
+    pub cpu_cores: Vec<CpuCoreUsage>,
     pub total_memory_bytes: u64,
     pub used_memory_bytes: u64,
     pub available_memory_bytes: u64,
@@ -85,7 +96,12 @@ pub fn snapshot() -> Result<SystemSnapshot, String> {
             }
         })
         .collect();
-    let network_interfaces = Networks::new_with_refreshed_list()
+    let networks = NETWORKS.get_or_init(|| Mutex::new(Networks::new_with_refreshed_list()));
+    let mut networks = networks
+        .lock()
+        .map_err(|error| format!("Network information lock was poisoned: {error}"))?;
+    networks.refresh(true);
+    let network_interfaces = networks
         .iter()
         .map(|(name, network)| NetworkInterface {
             name: name.clone(),
@@ -110,7 +126,21 @@ pub fn snapshot() -> Result<SystemSnapshot, String> {
             .filter(|model| !model.is_empty())
             .map(str::to_owned),
         logical_processor_count: (!system.cpus().is_empty()).then_some(system.cpus().len()),
+        physical_core_count: System::physical_core_count(),
         cpu_usage_percent,
+        cpu_cores: system
+            .cpus()
+            .iter()
+            .enumerate()
+            .map(|(index, cpu)| {
+                let usage = cpu.cpu_usage();
+                CpuCoreUsage {
+                    index,
+                    name: (!cpu.name().trim().is_empty()).then(|| cpu.name().to_owned()),
+                    usage_percent: usage.is_finite().then_some(usage.clamp(0.0, 100.0)),
+                }
+            })
+            .collect(),
         total_memory_bytes,
         used_memory_bytes,
         available_memory_bytes,
@@ -155,7 +185,9 @@ mod tests {
             architecture: "x86_64".to_owned(),
             cpu_model: None,
             logical_processor_count: None,
+            physical_core_count: None,
             cpu_usage_percent: None,
+            cpu_cores: vec![],
             total_memory_bytes: 0,
             used_memory_bytes: 0,
             available_memory_bytes: 0,

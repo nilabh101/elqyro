@@ -1,8 +1,8 @@
 use crate::database::Database;
 use crate::discovery;
 use crate::models::{
-    DiscoveryResponse, LaunchResult, LaunchTarget, LibraryItem, LibraryKind, ModeRunOutcome,
-    ModeRunReport, SmartMode, UserPreferences,
+    DiscoveryResponse, GamingDashboard, LaunchResult, LaunchTarget, LibraryItem, LibraryKind,
+    ModeRunOutcome, ModeRunReport, MonitoringConfig, SmartMode, UserPreferences,
 };
 use crate::system_info::{self, PlatformInfo, SystemSnapshot};
 use std::path::Path;
@@ -23,6 +23,25 @@ pub fn get_platform_info() -> PlatformInfo {
 #[tauri::command]
 pub fn get_gpu_information() -> crate::gpu_info::GpuInformation {
     crate::gpu_info::information()
+}
+
+#[tauri::command]
+pub fn get_gaming_dashboard(database: State<'_, Database>) -> Result<GamingDashboard, String> {
+    crate::gaming_monitor::snapshot(&database)
+        .inspect_err(|error| log::error!("Gaming monitor update failed: {error}"))
+}
+
+#[tauri::command]
+pub fn get_monitoring_config(database: State<'_, Database>) -> Result<MonitoringConfig, String> {
+    database.monitoring_config()
+}
+
+#[tauri::command]
+pub fn save_monitoring_config(
+    config: MonitoringConfig,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    database.save_monitoring_config(&config)
 }
 
 #[tauri::command]

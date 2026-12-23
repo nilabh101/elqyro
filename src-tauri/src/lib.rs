@@ -1,8 +1,12 @@
 mod commands;
 mod database;
 mod discovery;
+mod gaming_monitor;
 mod gpu_info;
+mod insights;
 mod models;
+mod network_rates;
+mod process_monitor;
 mod system_info;
 
 use crate::database::Database;
@@ -41,6 +45,9 @@ pub fn run() {
             commands::get_system_snapshot,
             commands::get_platform_info,
             commands::get_gpu_information,
+            commands::get_gaming_dashboard,
+            commands::get_monitoring_config,
+            commands::save_monitoring_config,
             commands::refresh_applications,
             commands::refresh_games,
             commands::list_library_items,

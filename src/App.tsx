@@ -2,8 +2,17 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { HardwareOverview } from './components/HardwareOverview'
+import { GamePerformanceDashboard } from './components/GamePerformanceDashboard'
 import { SmartModes } from './components/SmartModes'
-import { fetchGpuInformation, fetchPlatformInfo, fetchSystemSnapshot, isDesktopRuntime, type TelemetryState } from './systemInfo'
+import { fetchPlatformInfo, isDesktopRuntime, type TelemetryState } from './systemInfo'
+import {
+  fetchGamingDashboard,
+  fetchMonitoringConfig,
+  saveMonitoringConfig,
+  type GamingDashboardData,
+  type GamingMonitorState,
+  type MonitoringConfig,
+} from './gamingMonitor'
 import {
   addCustomApplication,
   addCustomGameDirectory,
@@ -85,7 +94,6 @@ const future: Record<string,string[]> = {
   'AI Assistant':['Conversation history','Command approvals','Attachments & voice'],
   VALTRACKER:['Player overview','Rank progression','Match history','Agent statistics','Map performance','Win rate'],
   Moments:['Instant replay','Saved highlights','Clip timeline','Tags & editing','Export clips','AI suggestions'],
-  'Game Performance':['CPU, GPU & RAM','Temperatures','FPS metrics','Network monitoring','Performance history'],
   'Stream Studio':['OBS connection','Scenes','Audio mixer','Stream readiness','Stream profiles'],
   Recordings:['Recording library','Capture profiles','Storage preferences'],
   'Audio Centre':['Input devices','Output devices','Device profiles','Audio diagnostics'],
@@ -142,7 +150,8 @@ function Choice({label,selected,onClick}: {label:string;selected:boolean;onClick
   return <button type="button" aria-pressed={selected} onClick={onClick} className={`flex min-h-11 items-center justify-between gap-2 rounded-lg border px-3 text-left transition-colors ${selected?'border-accent/65 bg-accent/10 text-ink':'border-line bg-base text-dim hover:bg-card'}`}>{label}{selected && <Icon name="check" size={16} className="text-accent"/>}</button>
 }
 function Empty({title,detail,icon='search'}: {title:string;detail:string;icon?:string}) {
-  return <div className={`${pageClass} grid justify-items-center gap-2 px-5 py-12 text-center`}><TileIcon name={icon} color="#a594ff"/><h3 className="font-semibold">{title}</h3><p className="text-dim">{detail}</p></div>
+  const visibleDetail = title === 'No session activity' ? 'Use Game Performance to view observed session activity.' : detail
+  return <div className={`${pageClass} grid justify-items-center gap-2 px-5 py-12 text-center`}><TileIcon name={icon} color="#a594ff"/><h3 className="font-semibold">{title}</h3><p className="text-dim">{visibleDetail}</p></div>
 }
 
 type Overlay = {kind:'search'|'commands'|'notifications'|'activity'|'system'|'profile'|'info'; id?:string; text?:string}
@@ -180,9 +189,16 @@ export default function App() {
   const [gameError,setGameError] = useState<string|null>(null)
   const [gameWarnings,setGameWarnings] = useState<string[]>([])
   const [telemetry,setTelemetry] = useState<TelemetryState>(()=>isDesktopRuntime()?{status:'loading'}:{status:'browser'})
+  const [gamingMonitor,setGamingMonitor] = useState<GamingMonitorState>(()=>isDesktopRuntime()?{status:'loading'}:{status:'browser'})
+  const [monitoringConfig,setMonitoringConfig] = useState<MonitoringConfig>({pollingIntervalSeconds:3,historySampleIntervalSeconds:10})
+  const [monitorConfigSaving,setMonitorConfigSaving] = useState(false)
+  const [monitorConfigError,setMonitorConfigError] = useState<string|null>(null)
+  const [notificationHistory,setNotificationHistory] = useState<string[]>([])
   const [refreshRequested,setRefreshRequested] = useState(0)
   const [telemetryRefreshing,setTelemetryRefreshing] = useState(false)
   const telemetryInFlight = useRef(false)
+  const monitorErrorNotified = useRef(false)
+  const lastWarningIds = useRef(new Set<string>())
   const libraryInFlight = useRef(false)
   const scroll = useRef<HTMLElement>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout>|null>(null)
@@ -253,6 +269,14 @@ export default function App() {
   },[accent,collapsed,isDesktop,layout,list,preferences.Notifications,preferencesLoaded])
   useEffect(()=>{const interval=setInterval(()=>setNow(new Date()),15000);return ()=>{clearInterval(interval);if(toastTimer.current)clearTimeout(toastTimer.current)}},[])
   useEffect(()=>{
+    if(!isDesktop)return
+    let active=true
+    fetchMonitoringConfig()
+      .then(config=>{if(active)setMonitoringConfig(config)})
+      .catch(cause=>{if(active)setMonitorConfigError(`Monitor settings could not be loaded: ${String(cause)}`)})
+    return ()=>{active=false}
+  },[isDesktop])
+  useEffect(()=>{
     if(!isDesktopRuntime()){setTelemetry({status:'browser'});return}
     let active=true
     const refresh=async()=>{
@@ -260,22 +284,51 @@ export default function App() {
       telemetryInFlight.current=true
       if(active)setTelemetryRefreshing(true)
       try{
-        const snapshot=await fetchSystemSnapshot()
-        let gpu=null
-        let gpuError:string|null=null
-        try{gpu=await fetchGpuInformation()}catch(error){gpuError=error instanceof Error?error.message:String(error)}
-        if(active)setTelemetry({status:'live',snapshot,gpu,gpuError})
+        const dashboard:GamingDashboardData=await fetchGamingDashboard()
+        if(active){
+          setGamingMonitor({status:'live',dashboard})
+          setTelemetry({status:'live',snapshot:dashboard.systemSnapshot,gpu:dashboard.gpuInformation,gpuError:dashboard.gpuInformation.unavailableReason})
+          setMonitoringConfig(current=>current.pollingIntervalSeconds===dashboard.monitoringConfig.pollingIntervalSeconds&&current.historySampleIntervalSeconds===dashboard.monitoringConfig.historySampleIntervalSeconds?current:dashboard.monitoringConfig)
+          monitorErrorNotified.current=false
+          const announce=(message:string)=>{
+            if(!preferencesLoaded||preferences.Notifications===false)return
+            setNotificationHistory(current=>[message,...current].slice(0,20))
+            notify(message)
+          }
+          for(const event of dashboard.sessionEvents){
+            if(event.eventType==='active')announce(`Game detected — session started: ${event.gameName}`)
+            else if(event.eventType==='observedExit')announce(`Game session ended: ${event.gameName} (process exit observed).`)
+            else announce(`Tracking interrupted for ${event.gameName}; unobserved time was excluded.`)
+          }
+          const warningIds=new Set(dashboard.insights.filter(insight=>insight.severity==='warning'||insight.severity==='critical').map(insight=>insight.id))
+          for(const insight of dashboard.insights){
+            if(warningIds.has(insight.id)&&!lastWarningIds.current.has(insight.id)){
+              announce(`Performance warning: ${insight.observation}`)
+            }
+          }
+          lastWarningIds.current=preferences.Notifications===false?new Set<string>():warningIds
+        }
       }catch(error){
-        if(active)setTelemetry({status:'error',message:error instanceof Error?error.message:String(error)})
+        if(active){
+          const message=error instanceof Error?error.message:String(error)
+          setTelemetry({status:'error',message})
+          setGamingMonitor({status:'error',message})
+          if(!monitorErrorNotified.current&&preferencesLoaded&&preferences.Notifications!==false){
+            const notice=`Gaming monitoring unavailable: ${message}`
+            setNotificationHistory(current=>[notice,...current].slice(0,20))
+            notify(notice)
+          }
+          monitorErrorNotified.current=true
+        }
       }finally{
         telemetryInFlight.current=false
         if(active)setTelemetryRefreshing(false)
       }
     }
     void refresh()
-    const interval=setInterval(()=>{void refresh()},2500)
+    const interval=setInterval(()=>{void refresh()},Math.max(2,Math.min(10,monitoringConfig.pollingIntervalSeconds))*1000)
     return ()=>{active=false;clearInterval(interval)}
-  },[refreshRequested])
+  },[isDesktop,monitoringConfig.pollingIntervalSeconds,preferences.Notifications,preferencesLoaded,refreshRequested])
   useEffect(()=>{const handle=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&['k','p'].includes(e.key.toLowerCase())){e.preventDefault();setOverlay(current=>current?null:{kind:e.key.toLowerCase()==='k'?'search':'commands'})}};window.addEventListener('keydown',handle);return ()=>window.removeEventListener('keydown',handle)},[])
 
   const featured = games[0]
@@ -299,6 +352,20 @@ export default function App() {
       notify(`Application process ${result.processId} started.`)
     } catch(cause) {
       notify(`Launch failed: ${String(cause)}`,'error')
+    }
+  }
+  const updateMonitoringConfig = async (next:MonitoringConfig) => {
+    if(!isDesktop||monitorConfigSaving)return
+    setMonitorConfigSaving(true)
+    setMonitorConfigError(null)
+    try {
+      await saveMonitoringConfig(next)
+      setMonitoringConfig(next)
+      setRefreshRequested(value=>value+1)
+    } catch(cause) {
+      setMonitorConfigError(`Monitor settings could not be saved: ${String(cause)}`)
+    } finally {
+      setMonitorConfigSaving(false)
     }
   }
   const addGameDirectory = async () => {
@@ -378,7 +445,7 @@ export default function App() {
           ['Smart Modes','Launch groups','bolt','#ffbe69',()=>go('Smart Modes')],
           ['Ask ELQYRO AI','Coming soon','spark','#d8a2ff',()=>go('AI Assistant')],
         ].map(([label,sub,icon,color,action])=><button key={String(label)} onClick={action as ()=>void} className={`${pageClass} group flex min-h-[67px] min-w-0 items-center gap-2 px-2.5 py-2 text-left transition-colors hover:border-accent/50 hover:bg-card`}><TileIcon name={String(icon)} color={String(color)} size={34}/><span className="min-w-0"><span className="block text-sm leading-tight font-semibold">{String(label)}</span><span className="mt-0.5 block text-xs leading-tight text-dim">{String(sub)}</span></span></button>)}</div></Section>
-        <Section title="Recently Played" action="View library" onClick={()=>go('Game Library')}>{recentGames.length?<div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">{recentGames.map(game=><GameCard key={game.id} game={game} compact onDetail={()=>go('Game Library',game.id)} onLaunch={()=>launch(game.id)}/>)}</div>:<Empty title="No play history" detail="Playtime tracking is not available in this build." icon="clock"/>}</Section>
+        <Section title="Recently Played" action="View library" onClick={()=>go('Game Library')}>{recentGames.length?<div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">{recentGames.map(game=><GameCard key={game.id} game={game} compact onDetail={()=>go('Game Library',game.id)} onLaunch={()=>launch(game.id)}/>)}</div>:<Empty title="No tracked play history" detail="Verified game processes create local sessions while ELQYRO is running." icon="clock"/>}</Section>
         <Section title="Favourite Applications" action="View all" onClick={()=>go('Applications')}><div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">{favApps.map(app=><button key={app.id} disabled={!app.launchable} title={app.launchable?'Launch application':'No verified executable is available'} onClick={()=>void launch(app.id)} className={`${pageClass} flex min-h-[60px] items-center gap-2 px-2.5 text-left opacity-80 disabled:cursor-not-allowed`}><TileIcon name={app.icon} color={app.color} size={33}/><span className="min-w-0"><span className="block truncate font-semibold">{app.name}</span><span className="mt-0.5 block text-xs text-dim">{app.launchable?'Launch':'Launch unavailable'}</span></span></button>)}</div>{!favApps.length && <Empty title="No favourites yet" detail="Favourite a discovered application to pin it here."/>}</Section>
       </div>
       <aside aria-label="System and activity" className={`grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-1 ${layout==='Focus'?'xl:opacity-100':''}`}>
@@ -392,7 +459,7 @@ export default function App() {
 
   const header = (title:string,subtitle:string,actions?:ReactNode) => <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div><h1 className="text-[29px] font-semibold tracking-[-.045em]">{title}</h1><p className="mt-1 text-dim">{subtitle}</p></div>{actions && <div className="flex flex-wrap gap-2">{actions}</div>}</div>
   const library = () => {
-    if(selectedGame) return <>{header(selectedGame.name,selectedGame.publisher,<Btn icon="back" onClick={()=>go('Game Library')}>Back to library</Btn>)}<div className="group relative isolate mb-5 min-h-60 overflow-hidden rounded-2xl border border-line"><Artwork game={selectedGame} hero/><div className="absolute inset-0 bg-gradient-to-r from-base via-base/55 to-transparent"/><div className="relative grid min-h-60 content-center justify-items-start gap-3 p-6"><Tag color={selectedGame.installed?'mint':'dim'}>{installationStatusLabel(selectedGame.installationStatus)}</Tag><h2 className="text-3xl font-bold">{selectedGame.name}</h2><Btn primary icon="play" disabled={!selectedGame.launchable} onClick={()=>void launch(selectedGame.id)}>{selectedGame.launchable?'Launch game':'Launch target unavailable'}</Btn></div></div><div className="grid gap-4 lg:grid-cols-2"><div className={`${pageClass} grid gap-3 p-4`}><h2 className="text-lg font-semibold">Game information</h2><p className="break-all text-dim">Location: {selectedGame.path||'Unavailable'}</p><p>Playtime: {selectedGame.hours===null?'Unavailable':`${selectedGame.hours.toFixed(1)}h`} · Last played: {selectedGame.last===null?'Unavailable':lastPlayed(selectedGame.last)}</p><Btn icon="star" onClick={()=>void toggleFavorite(selectedGame.id,selectedGame.favourite,'game')}>{selectedGame.favourite?'Remove favourite':'Add to favourites'}</Btn><p className="text-xs text-dim">Session history is empty until a reliable game-session tracker is available.</p></div><Empty title="Game session history" detail="No game sessions have been recorded." icon="clock"/></div></>
+    if(selectedGame) return <>{header(selectedGame.name,selectedGame.publisher,<Btn icon="back" onClick={()=>go('Game Library')}>Back to library</Btn>)}<div className="group relative isolate mb-5 min-h-60 overflow-hidden rounded-2xl border border-line"><Artwork game={selectedGame} hero/><div className="absolute inset-0 bg-gradient-to-r from-base via-base/55 to-transparent"/><div className="relative grid min-h-60 content-center justify-items-start gap-3 p-6"><Tag color={selectedGame.installed?'mint':'dim'}>{installationStatusLabel(selectedGame.installationStatus)}</Tag><h2 className="text-3xl font-bold">{selectedGame.name}</h2><Btn primary icon="play" disabled={!selectedGame.launchable} onClick={()=>void launch(selectedGame.id)}>{selectedGame.launchable?'Launch game':'Launch target unavailable'}</Btn></div></div><div className="grid gap-4 lg:grid-cols-2"><div className={`${pageClass} grid gap-3 p-4`}><h2 className="text-lg font-semibold">Game information</h2><p className="break-all text-dim">Location: {selectedGame.path||'Unavailable'}</p><p>Playtime: {selectedGame.hours===null?'Unavailable':`${selectedGame.hours.toFixed(1)}h`} · Last played: {selectedGame.last===null?'Unavailable':lastPlayed(selectedGame.last)}</p><Btn icon="star" onClick={()=>void toggleFavorite(selectedGame.id,selectedGame.favourite,'game')}>{selectedGame.favourite?'Remove favourite':'Add to favourites'}</Btn><p className="text-xs text-dim">Tracked sessions and playtime are available in Game Performance.</p><Btn icon="clock" onClick={()=>go('Game Performance')}>View sessions</Btn></div><Empty title="Game session history" detail="No sessions have been recorded for this game." icon="clock"/></div></>
     const filtered = games.filter(item=>item.name.toLowerCase().includes(query.toLowerCase())&&(filter==='Favourites'?item.favourite:filter==='Installed'?item.installed:filter==='Launchable'?item.launchable:filter==='Recently Played'?item.last!==null:true)).sort((a,b)=>sort==='Name A–Z'?a.name.localeCompare(b.name):sort==='Playtime'?(b.hours??-1)-(a.hours??-1):(a.last??99)-(b.last??99))
     const notices=discoveryNotices(gameError,gameWarnings,'Refreshing discovered games…')
     return <>{header('My Games',`${games.length} discovered games`,<div className="flex gap-2"><Btn icon="refresh" disabled={!isDesktop||libraryRefreshing} onClick={()=>void refreshLibrary()}>Refresh</Btn><Btn primary icon="plus" disabled={!isDesktop||libraryRefreshing} onClick={()=>void addGameDirectory()}>Add Game Folder</Btn></div>)}{notices}<div className={`${pageClass} mb-4 grid gap-2 p-3`}><div className="flex flex-wrap gap-2"><input className={`${inputClass} flex-1 min-w-40`} aria-label="Search games" placeholder="Search games…" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Sort games" className={`${inputClass} w-auto`} value={sort} onChange={e=>setSort(e.target.value)}>{['Recently played','Name A–Z','Playtime'].map(x=><option key={x}>{x}</option>)}</select><IconBtn icon="overview" label="Grid view" active={!list} onClick={()=>setList(false)}/><IconBtn icon="list" label="List view" active={list} onClick={()=>setList(true)}/></div>{sectionFilter(['All Games','Recently Played','Favourites','Installed','Launchable'])}</div>{libraryLoading?<div role="status" className="py-8 text-center text-dim">Discovering game installations…</div>:filtered.length?<div className={list?'grid gap-2':'grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'}>{filtered.map(game=><GameCard key={game.id} game={game} list={list} onDetail={()=>go('Game Library',game.id)} onLaunch={()=>void launch(game.id)} onFavourite={()=>void toggleFavorite(game.id,game.favourite,'game')}/>)}</div>:<Empty title={gameError?'Discovery could not be completed':'No games found'} detail={gameError?'Retry discovery after resolving the error.':'No verified game installations were found. Add a supported library or choose a custom game folder.'} icon="game"/>}</>
@@ -415,9 +482,10 @@ export default function App() {
     if(label==='Minimise to tray')return <p className="text-dim">Minimize-to-tray is not implemented. Native minimize sends the window to the taskbar.</p>
     if(label==='Application directories')return <div className="flex flex-wrap items-center gap-2"><p className="w-full text-dim">Choose a custom executable or game folder. Selected paths are validated and saved locally.</p><Btn disabled={!isDesktop} onClick={()=>void addApplication()}>Add Application</Btn><Btn disabled={!isDesktop} onClick={()=>void addGameDirectory()}>Add Game Folder</Btn></div>
     if(label==='Game discovery')return <p className="text-dim">Steam, Epic, and supported Riot metadata are checked during library refresh. Xbox/Microsoft Store package discovery is unavailable.</p>
-    if(label==='Playtime tracking')return <p className="text-dim">Playtime remains unavailable until a reliable game-session tracker is implemented. No playtime is estimated.</p>
+    if(label==='Playtime tracking')return <div className="grid gap-2"><p className="text-dim">Verified game-process sessions are tracked locally while ELQYRO is running. Gaps after an interrupted tracking period are excluded.</p><Btn onClick={()=>go('Game Performance')}>Open game performance</Btn></div>
     if(label==='Recording permissions')return <p className="text-dim">Screen recording is not implemented. ELQYRO does not record your screen.</p>
-    if(['Default mode','Automation preferences','Confirmation preferences','Performance settings','Default launch behaviour','Language','Startup behaviour','Discovery settings'].includes(label))return <p className="text-dim">This preference is not implemented yet; no system settings are changed.</p>
+    if(label==='Performance settings')return <Btn onClick={()=>go('Game Performance')}>Open live monitoring settings</Btn>
+    if(['Default mode','Automation preferences','Confirmation preferences','Default launch behaviour','Language','Startup behaviour','Discovery settings'].includes(label))return <p className="text-dim">This preference is not implemented yet; no system settings are changed.</p>
     if(label==='Telemetry preferences')return <p className="text-dim">Hardware metrics are read locally by the desktop app. No telemetry is sent to a service.</p>
     if(optionValues[label])return <select aria-label={label} className={inputClass} value={String(preferences[label]??optionValues[label][0])} onChange={e=>{setPreferences({...preferences,[label]:e.target.value});if(label==='Library settings')setList(e.target.value==='List')}}>{optionValues[label].map(value=><option key={value}>{value}</option>)}</select>
     if(['Data deletion','Storage management','Updates','Licences'].includes(label))return <p className="text-dim">{label} management is not implemented. This control is unavailable.</p>
@@ -429,8 +497,8 @@ export default function App() {
     return <>{header(page,'Explore what’s planned for ELQYRO.',<Tag>Coming soon</Tag>)}<div className="grid gap-4"><div className={`${pageClass} flex items-center gap-4 p-5`}><TileIcon name={icon} color="#a594ff" size={48}/><div><h2 className="text-lg font-semibold">A preview of {page}</h2><p className="mt-1 text-dim">This feature is planned. It does not launch applications or change device settings.</p></div></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{(future[page]??['Integration status','Setup options','Availability']).map((feature,i)=><article key={feature} className={`${pageClass} p-4`}><TileIcon name={['chart',icon,'clock'][i%3]} color={['#a594ff','#75afff','#43d9a3'][i%3]}/><h3 className="mt-3 font-semibold">{feature}</h3><p className="mt-1 text-dim">Coming soon.</p></article>)}</div></div></>
   }
   const designSystem = () => <>{header('Design System','ELQYRO reusable components, interface tokens and interaction states.')}<div className="grid gap-4"><div className={`${pageClass} p-4`}><h2 className="mb-3 text-lg font-semibold">Colour tokens</h2><div className="flex flex-wrap gap-3">{[['Base','#090a10'],['Sidebar','#0d0f17'],['Surface','#161927'],['Elevated','#1b1f30'],['Border','#262a3a'],['Violet','#8875ff'],['Blue','#5c9dff'],['Success','#43d9a3'],['Warning','#ffbe69'],['Error','#ff657a']].map(([title,color])=><div key={title} className="w-24"><div className="h-10 rounded-lg border border-line" style={{background:color}}/><p className="mt-1 font-medium">{title}</p><p className="text-dim">{color}</p></div>)}</div></div><div className={`${pageClass} p-4`}><h2 className="text-[29px] font-semibold">Page heading · Inter</h2><h3 className="mt-2 text-lg font-semibold">Section heading</h3><p className="mt-2 text-dim">Body text · 14 px. Spacing scale · 8 / 16 / 24 / 32 px. Card radius · 14 / 16 px.</p></div><div className={`${pageClass} flex flex-wrap items-center gap-3 p-4`}><Btn primary disabled>Primary button preview</Btn><Btn onClick={()=>setOverlay({kind:'info',text:'Component preview'})}>Open dialog</Btn><Btn disabled>Disabled</Btn><IconBtn icon="settings" label="Settings icon example" onClick={()=>go('Settings')}/><Tag>Preview</Tag><Tag color="dim">Unavailable</Tag><input disabled className={`${inputClass} max-w-56`} aria-label="Disabled text field preview" placeholder="Text field preview"/></div><div className="grid gap-4 md:grid-cols-2">{hardwareCards}<Empty title="No session activity" detail="Session history is unavailable until reliable playtime tracking is implemented." icon="clock"/></div></div></>
-  const help = () => <>{header('Help and Support','ELQYRO desktop information and available features.')}<div className={`${pageClass} grid max-w-xl gap-4 p-5`}><h2 className="text-lg font-semibold">Available now</h2><p className="text-dim">Live CPU, memory, disk, and supported GPU information, installed application discovery, supported game discovery, verified launching, and local Smart Mode launch groups are available in the desktop app. Playtime, account features, AI, screen recording, and system-setting automation are not implemented.</p><div className="flex flex-wrap gap-2"><Btn onClick={()=>setOverlay({kind:'system'})}>Device information</Btn><Btn onClick={()=>go('Design System')}>Design System</Btn></div></div></>
-  const body = page==='Overview'?overview():page==='Game Library'?library():page==='Applications'?appManager():page==='Smart Modes'?<SmartModes applications={apps} games={games} isDesktop={isDesktop}/>:page==='Settings'?settings():page==='Help and Support'?help():page==='Design System'?designSystem():preview()
+  const help = () => <>{header('Help and Support','ELQYRO desktop information and available features.')}<div className={`${pageClass} grid max-w-xl gap-4 p-5`}><h2 className="text-lg font-semibold">Available now</h2><p className="text-dim">Live CPU, memory, disk, supported GPU and network readings, verified game-process detection, local session tracking, bounded performance history, measured informational insights, installed application discovery, supported game discovery, verified launching, and local Smart Mode launch groups are available in the desktop app. GPU sensors, playtime before tracking, account features, AI, screen recording, FPS capture, and system-setting automation remain unavailable or unimplemented.</p><div className="flex flex-wrap gap-2"><Btn onClick={()=>setOverlay({kind:'system'})}>Device information</Btn><Btn onClick={()=>go('Game Performance')}>Game Performance</Btn><Btn onClick={()=>go('Design System')}>Design System</Btn></div></div></>
+  const body = page==='Overview'?overview():page==='Game Library'?library():page==='Applications'?appManager():page==='Smart Modes'?<SmartModes applications={apps} games={games} isDesktop={isDesktop}/>:page==='Game Performance'?<GamePerformanceDashboard state={gamingMonitor} isDesktop={isDesktop} refreshing={telemetryRefreshing} config={monitoringConfig} configSaving={monitorConfigSaving} configError={monitorConfigError} onConfigChange={next=>void updateMonitoringConfig(next)} onRefresh={()=>setRefreshRequested(value=>value+1)}/>:page==='Settings'?settings():page==='Help and Support'?help():page==='Design System'?designSystem():preview()
   const sidebarLink = (label:string,icon:string) => <button key={label} title={label} aria-label={label} aria-current={page===label?'page':undefined} onClick={()=>go(label)} className={`relative flex min-h-[37px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors ${collapsed?'justify-center px-0':''} ${page===label?'bg-[#211c37] font-semibold text-accent before:absolute before:-left-2.5 before:h-5 before:w-0.5 before:rounded-r before:bg-accent':'text-dim hover:bg-card hover:text-ink'}`}><Icon name={icon} size={16}/>{!collapsed && <span className="min-w-0 truncate">{label}</span>}{!collapsed&&page!==label&&future[label]&&<span className="ml-auto size-1 shrink-0 rounded-full bg-[#77718b]" title="Coming soon"/>}</button>
   const isMac = os?.toLowerCase().includes('mac')??false
   const windowControls = <div className={`flex shrink-0 items-center ${isMac?'order-first gap-2 pl-3 pr-2':'ml-1 border-l border-line'}`} aria-label="Native window controls">{(isMac?['close','minus','max']:['minus','max','close']).map((item,i)=>{const label=item==='minus'?'Minimize':item==='max'?'Maximize or restore':'Close ELQYRO';const action:'minimize'|'maximize'|'close'=item==='minus'?'minimize':item==='max'?'maximize':'close';return <button key={item} type="button" disabled={!isDesktop} title={isDesktop?label:'Available in the ELQYRO desktop app'} aria-label={label} onClick={()=>void controlWindow(action)} className={isMac?'relative grid size-5 place-items-center rounded-full before:absolute before:size-3 before:rounded-full before:bg-(--dot) hover:brightness-125 disabled:opacity-50':'grid h-11 w-9 place-items-center text-dim hover:bg-card disabled:opacity-40'} style={isMac?{'--dot':['#ff657a','#ffbe69','#43d9a3'][i]} as React.CSSProperties:undefined}>{!isMac&&<Icon name={item} size={13}/>}</button>})}</div>
@@ -458,7 +526,7 @@ export default function App() {
       </div>
     </div>
     {overlay&&(overlay.kind==='search'||overlay.kind==='commands')&&<CommandPalette kind={overlay.kind} close={close} games={games} apps={apps} go={go} actions={[['Device information',()=>setOverlay({kind:'system'})],['Smart Modes',()=>go('Smart Modes')],['Design System',()=>go('Design System')]]}/>}
-    {overlay&&['notifications','activity','system','profile','info'].includes(overlay.kind)&&<Dialog title={overlay.kind==='system'?'System Status':overlay.kind==='profile'?'Local workspace':overlay.kind==='notifications'?'Notifications':overlay.kind==='info'?overlay.text??'Information':'Recent Activity'} onClose={close}>{overlay.kind==='system'?hardwareCards:overlay.kind==='profile'?<div className="grid gap-3"><div className="flex items-center gap-3">{avatar}<div><p className="font-semibold">Local workspace</p><p className="text-dim">Authentication is not implemented. No account is connected.</p></div></div></div>:overlay.kind==='notifications'?<Empty title="No notifications" detail="ELQYRO has no new local notifications." icon="bell"/>:overlay.kind==='info'?<p className="text-dim">This feature is planned. No device or account changes are made.</p>:feed(10)}</Dialog>}
+    {overlay&&['notifications','activity','system','profile','info'].includes(overlay.kind)&&<Dialog title={overlay.kind==='system'?'System Status':overlay.kind==='profile'?'Local workspace':overlay.kind==='notifications'?'Notifications':overlay.kind==='info'?overlay.text??'Information':'Recent Activity'} onClose={close}>{overlay.kind==='system'?hardwareCards:overlay.kind==='profile'?<div className="grid gap-3"><div className="flex items-center gap-3">{avatar}<div><p className="font-semibold">Local workspace</p><p className="text-dim">Authentication is not implemented. No account is connected.</p></div></div></div>:overlay.kind==='notifications'?notificationHistory.length?<ul className="grid gap-2">{notificationHistory.map((message,index)=><li key={`${index}-${message}`} className={`${pageClass} p-3 text-sm`}>{message}</li>)}</ul>:<Empty title="No notifications" detail="Game and important performance notifications will appear here when measured events occur." icon="bell"/>:overlay.kind==='info'?<p className="text-dim">This feature is planned. No device or account changes are made.</p>:feed(10)}</Dialog>}
     {toast&&<div role={toastKind==='error'?'alert':'status'} className={`fixed right-4 bottom-4 z-20 flex max-w-[calc(100vw-2rem)] animate-enter items-center gap-2 rounded-xl border py-1 pl-3 shadow-2xl ${toastKind==='error'?'border-[#ff657a]/35 bg-[#321a23] text-[#ff95a4]':'border-line bg-raised'}`}><TileIcon name={toastKind==='error'?'close':'check'} color={toastKind==='error'?'#ff657a':'#43d9a3'} size={29}/><span>{toast}</span><IconBtn icon="close" label="Dismiss notification" onClick={()=>setToast('')}/></div>}
   </div>
 }

@@ -16,7 +16,9 @@ export type SystemSnapshot = {
   architecture: string;
   cpuModel: string | null;
   logicalProcessorCount: number | null;
+  physicalCoreCount: number | null;
   cpuUsagePercent: number | null;
+  cpuCores: { index: number; name: string | null; usagePercent: number | null }[];
   totalMemoryBytes: number;
   usedMemoryBytes: number;
   availableMemoryBytes: number;
@@ -45,12 +47,14 @@ export type GpuAdapter = {
   utilizationPercent: number | null;
   dedicatedMemoryUsedBytes: number | null;
   dedicatedMemoryTotalBytes: number | null;
+  sharedMemoryUsedBytes: number | null;
   temperatureCelsius: number | null;
 };
 
 export type GpuInformation = {
   identificationAvailable: boolean;
   telemetryAvailable: boolean;
+  telemetryStatus: "available" | "unsupported" | "unavailable" | "permissionDenied";
   adapters: GpuAdapter[];
   unavailableReason: string | null;
 };

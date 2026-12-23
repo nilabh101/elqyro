@@ -17,7 +17,9 @@ const snapshot: SystemSnapshot = {
   architecture: "x86_64",
   cpuModel: "Detected processor",
   logicalProcessorCount: 8,
+  physicalCoreCount: 4,
   cpuUsagePercent: null,
+  cpuCores: [],
   totalMemoryBytes: 16 * 1024 ** 3,
   usedMemoryBytes: 8 * 1024 ** 3,
   availableMemoryBytes: 8 * 1024 ** 3,
@@ -62,6 +64,7 @@ test("GPU overview prefers an adapter with real telemetry", () => {
   const gpu: GpuInformation = {
     identificationAvailable: true,
     telemetryAvailable: true,
+    telemetryStatus: "available",
     unavailableReason: null,
     adapters: [
       {
@@ -70,6 +73,7 @@ test("GPU overview prefers an adapter with real telemetry", () => {
         utilizationPercent: null,
         dedicatedMemoryUsedBytes: null,
         dedicatedMemoryTotalBytes: null,
+        sharedMemoryUsedBytes: null,
         temperatureCelsius: null,
       },
       {
@@ -78,6 +82,7 @@ test("GPU overview prefers an adapter with real telemetry", () => {
         utilizationPercent: 31,
         dedicatedMemoryUsedBytes: 604 * 1024 ** 2,
         dedicatedMemoryTotalBytes: 6144 * 1024 ** 2,
+        sharedMemoryUsedBytes: null,
         temperatureCelsius: 53,
       },
     ],

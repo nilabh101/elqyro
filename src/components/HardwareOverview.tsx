@@ -132,7 +132,13 @@ function DeviceDetails({
               <DataLine label="Logical processors">
                 {snapshot.logicalProcessorCount ?? "Unavailable"}
               </DataLine>
+              <DataLine label="Physical cores">{snapshot.physicalCoreCount ?? "Unavailable"}</DataLine>
               <DataLine label="CPU utilization">{formatPercent(snapshot.cpuUsagePercent)}</DataLine>
+              {snapshot.cpuCores.map((core) => (
+                <DataLine key={core.index} label={`Core ${core.index + 1}`}>
+                  {formatPercent(core.usagePercent)}
+                </DataLine>
+              ))}
               <DataLine label="Memory">
                 {formatBytes(snapshot.usedMemoryBytes)} used of {formatBytes(snapshot.totalMemoryBytes)}
                 {" · "}
@@ -145,12 +151,18 @@ function DeviceDetails({
                 {gpu.adapters.map((adapter, index) => (
                   <dl key={`${adapter.name}-${index}`} className={`${cardClass} divide-y divide-line`}>
                     <DataLine label="Adapter">{adapter.name}</DataLine>
+                          <DataLine label="Live metric status">{gpu?.telemetryStatus ?? "Unavailable"}</DataLine>
                     <DataLine label="Driver version">{adapter.driverVersion ?? "Unavailable"}</DataLine>
                     <DataLine label="Utilization">{formatPercent(adapter.utilizationPercent)}</DataLine>
                     <DataLine label="Dedicated memory">
                       {adapter.dedicatedMemoryUsedBytes === null
                         ? "Unavailable"
                         : `${formatBytes(adapter.dedicatedMemoryUsedBytes)} used of ${formatBytes(adapter.dedicatedMemoryTotalBytes)}`}
+                    </DataLine>
+                    <DataLine label="Shared GPU memory">
+                      {adapter.sharedMemoryUsedBytes === null
+                        ? "Not exposed by this adapter or driver"
+                        : formatBytes(adapter.sharedMemoryUsedBytes)}
                     </DataLine>
                     <DataLine label="Temperature">
                       {adapter.temperatureCelsius === null ? "Unavailable" : `${adapter.temperatureCelsius} °C`}
@@ -159,7 +171,10 @@ function DeviceDetails({
                 ))}
               </div>
             ) : (
-              <p className="text-dim">{gpu?.unavailableReason ?? "GPU information is unavailable."}</p>
+              <p className="text-dim">
+                {gpu?.unavailableReason ?? "GPU information is unavailable."}
+                {gpu && <span className="ml-1">Status: {gpu.telemetryStatus}.</span>}
+              </p>
             )}
             <h3 className="mt-5 mb-2 font-semibold">Disk volumes</h3>
             {snapshot.disks.length ? (

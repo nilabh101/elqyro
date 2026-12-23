@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:frontend": "node --experimental-strip-types --test src/systemInfo.test.ts src/library.test.ts",
+    "test:frontend": "node --experimental-strip-types --test src/systemInfo.test.ts src/library.test.ts src/gamingMonitor.test.ts",
     "format": "oxfmt",
     "tauri": "tauri"
   },

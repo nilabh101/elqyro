@@ -11,6 +11,7 @@ pub struct GpuAdapter {
     pub utilization_percent: Option<f32>,
     pub dedicated_memory_used_bytes: Option<u64>,
     pub dedicated_memory_total_bytes: Option<u64>,
+    pub shared_memory_used_bytes: Option<u64>,
     pub temperature_celsius: Option<u32>,
 }
 
@@ -19,8 +20,18 @@ pub struct GpuAdapter {
 pub struct GpuInformation {
     pub identification_available: bool,
     pub telemetry_available: bool,
+    pub telemetry_status: GpuTelemetryStatus,
     pub adapters: Vec<GpuAdapter>,
     pub unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GpuTelemetryStatus {
+    Available,
+    Unsupported,
+    Unavailable,
+    PermissionDenied,
 }
 
 #[derive(Debug)]
@@ -35,11 +46,11 @@ struct NvidiaTelemetry {
 
 pub fn information() -> GpuInformation {
     let mut adapters = identify_adapters();
-    let telemetry = match read_nvidia_telemetry() {
-        Ok(values) => values,
+    let (telemetry, telemetry_error) = match read_nvidia_telemetry() {
+        Ok(values) => (values, None),
         Err(error) => {
             log::info!("GPU telemetry unavailable: {error}");
-            Vec::new()
+            (Vec::new(), Some(error))
         }
     };
 
@@ -52,6 +63,7 @@ pub fn information() -> GpuInformation {
             adapter.utilization_percent = value.utilization_percent;
             adapter.dedicated_memory_used_bytes = value.memory_used_bytes;
             adapter.dedicated_memory_total_bytes = value.memory_total_bytes;
+            adapter.shared_memory_used_bytes = None;
             adapter.temperature_celsius = value.temperature_celsius;
         } else {
             adapters.push(GpuAdapter {
@@ -60,23 +72,50 @@ pub fn information() -> GpuInformation {
                 utilization_percent: value.utilization_percent,
                 dedicated_memory_used_bytes: value.memory_used_bytes,
                 dedicated_memory_total_bytes: value.memory_total_bytes,
+                shared_memory_used_bytes: None,
                 temperature_celsius: value.temperature_celsius,
             });
         }
     }
 
     let telemetry_available = adapters.iter().any(has_telemetry);
-    let unavailable_reason = if telemetry_available {
-        None
-    } else if adapters.is_empty() {
-        Some("No display adapter could be identified by the operating system.".to_owned())
+    let nvidia_adapter_detected = adapters
+        .iter()
+        .any(|adapter| adapter.name.to_ascii_lowercase().contains("nvidia"));
+    let telemetry_status = if telemetry_available {
+        GpuTelemetryStatus::Available
+    } else if nvidia_adapter_detected {
+        if telemetry_error.as_deref().is_some_and(|error| {
+            let error = error.to_ascii_lowercase();
+            error.contains("permission") || error.contains("access is denied")
+        }) {
+            GpuTelemetryStatus::PermissionDenied
+        } else {
+            GpuTelemetryStatus::Unavailable
+        }
     } else {
-        Some("Live GPU metrics are unavailable for this adapter or driver.".to_owned())
+        GpuTelemetryStatus::Unsupported
+    };
+    let unavailable_reason = match telemetry_status {
+        GpuTelemetryStatus::Available => None,
+        GpuTelemetryStatus::Unsupported => Some(if adapters.is_empty() {
+            "No GPU adapter could be identified by the supported local adapter.".to_owned()
+        } else {
+            "Live GPU telemetry is not implemented for this adapter or platform.".to_owned()
+        }),
+        GpuTelemetryStatus::Unavailable => Some(
+            telemetry_error
+                .unwrap_or_else(|| "The GPU telemetry provider returned no readings.".to_owned()),
+        ),
+        GpuTelemetryStatus::PermissionDenied => {
+            Some("The operating system denied access to GPU telemetry.".to_owned())
+        }
     };
 
     GpuInformation {
         identification_available: !adapters.is_empty(),
         telemetry_available,
+        telemetry_status,
         adapters,
         unavailable_reason,
     }
@@ -133,6 +172,7 @@ fn identify_adapters() -> Vec<GpuAdapter> {
             utilization_percent: None,
             dedicated_memory_used_bytes: None,
             dedicated_memory_total_bytes: None,
+            shared_memory_used_bytes: None,
             temperature_celsius: None,
         });
     }
@@ -272,19 +312,23 @@ fn mib_to_bytes(value: u64) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuAdapter, GpuInformation, has_telemetry, parse_nvidia_smi_csv};
+    use super::{
+        GpuAdapter, GpuInformation, GpuTelemetryStatus, has_telemetry, parse_nvidia_smi_csv,
+    };
 
     #[test]
     fn unavailable_gpu_metrics_serialize_as_null_not_zero() {
         let value = GpuInformation {
             identification_available: true,
             telemetry_available: false,
+            telemetry_status: GpuTelemetryStatus::Unsupported,
             adapters: vec![GpuAdapter {
                 name: "Detected adapter".to_owned(),
                 driver_version: None,
                 utilization_percent: None,
                 dedicated_memory_used_bytes: None,
                 dedicated_memory_total_bytes: None,
+                shared_memory_used_bytes: None,
                 temperature_celsius: None,
             }],
             unavailable_reason: Some("Live metrics unavailable".to_owned()),
@@ -330,6 +374,7 @@ mod tests {
             utilization_percent: None,
             dedicated_memory_used_bytes: Some(1024),
             dedicated_memory_total_bytes: Some(2048),
+            shared_memory_used_bytes: None,
             temperature_celsius: None,
         };
         assert!(has_telemetry(&adapter));
