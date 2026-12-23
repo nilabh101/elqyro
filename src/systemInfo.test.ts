@@ -14,6 +14,7 @@ const snapshot: SystemSnapshot = {
   operatingSystemName: "Windows",
   operatingSystemVersion: "11",
   hostname: null,
+  architecture: "x86_64",
   cpuModel: "Detected processor",
   logicalProcessorCount: 8,
   cpuUsagePercent: null,
@@ -22,6 +23,7 @@ const snapshot: SystemSnapshot = {
   availableMemoryBytes: 8 * 1024 ** 3,
   memoryUsagePercent: 50,
   disks: [],
+  networkInterfaces: [],
   refreshedAtUnixMs: 1,
 };
 

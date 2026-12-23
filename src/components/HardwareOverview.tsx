@@ -179,6 +179,25 @@ function DeviceDetails({
             ) : (
               <p className="text-dim">No disk volumes were reported by the operating system.</p>
             )}
+            <h3 className="mt-5 mb-2 font-semibold">Network interfaces</h3>
+            {snapshot.networkInterfaces.length ? (
+              <>
+                <div className="grid gap-2">
+                  {snapshot.networkInterfaces.map((network) => (
+                    <dl key={network.name} className={`${cardClass} divide-y divide-line`}>
+                      <DataLine label="Interface">{network.name}</DataLine>
+                      <DataLine label="Received">{formatBytes(network.receivedBytes)}</DataLine>
+                      <DataLine label="Transmitted">{formatBytes(network.transmittedBytes)}</DataLine>
+                    </dl>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-dim">
+                  Byte counters are cumulative since the operating system reset them; they are not transfer speeds.
+                </p>
+              </>
+            ) : (
+              <p className="text-dim">No network interfaces were reported by the operating system.</p>
+            )}
             <p className="mt-4 text-xs text-dim">
               Last refreshed {new Date(snapshot.refreshedAtUnixMs).toLocaleString()}
             </p>

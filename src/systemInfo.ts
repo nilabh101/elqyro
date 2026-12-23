@@ -13,6 +13,7 @@ export type SystemSnapshot = {
   operatingSystemName: string | null;
   operatingSystemVersion: string | null;
   hostname: string | null;
+  architecture: string;
   cpuModel: string | null;
   logicalProcessorCount: number | null;
   cpuUsagePercent: number | null;
@@ -21,7 +22,21 @@ export type SystemSnapshot = {
   availableMemoryBytes: number;
   memoryUsagePercent: number | null;
   disks: DiskVolume[];
+  networkInterfaces: NetworkInterface[];
   refreshedAtUnixMs: number;
+};
+
+export type NetworkInterface = {
+  name: string;
+  receivedBytes: number;
+  transmittedBytes: number;
+};
+
+export type PlatformInfo = {
+  operatingSystemName: string | null;
+  operatingSystemVersion: string | null;
+  hostname: string | null;
+  architecture: string;
 };
 
 export type GpuAdapter = {
@@ -88,6 +103,10 @@ export async function fetchSystemSnapshot(): Promise<SystemSnapshot> {
 
 export async function fetchGpuInformation(): Promise<GpuInformation> {
   return invoke<GpuInformation>("get_gpu_information");
+}
+
+export async function fetchPlatformInfo(): Promise<PlatformInfo> {
+  return invoke<PlatformInfo>("get_platform_info");
 }
 
 export function formatBytes(bytes: number | null): string {

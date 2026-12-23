@@ -1,7 +1,8 @@
+use crate::models::NetworkInterface;
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use sysinfo::{Disks, System};
+use sysinfo::{Disks, Networks, System};
 
 static SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
 static CPU_SAMPLE_READY: OnceLock<Mutex<bool>> = OnceLock::new();
@@ -23,6 +24,7 @@ pub struct SystemSnapshot {
     pub operating_system_name: Option<String>,
     pub operating_system_version: Option<String>,
     pub hostname: Option<String>,
+    pub architecture: String,
     pub cpu_model: Option<String>,
     pub logical_processor_count: Option<usize>,
     pub cpu_usage_percent: Option<f32>,
@@ -31,6 +33,7 @@ pub struct SystemSnapshot {
     pub available_memory_bytes: u64,
     pub memory_usage_percent: Option<f64>,
     pub disks: Vec<DiskVolume>,
+    pub network_interfaces: Vec<NetworkInterface>,
     pub refreshed_at_unix_ms: u128,
 }
 
@@ -40,6 +43,7 @@ pub struct PlatformInfo {
     pub operating_system_name: Option<String>,
     pub operating_system_version: Option<String>,
     pub hostname: Option<String>,
+    pub architecture: String,
 }
 
 pub fn snapshot() -> Result<SystemSnapshot, String> {
@@ -81,6 +85,14 @@ pub fn snapshot() -> Result<SystemSnapshot, String> {
             }
         })
         .collect();
+    let network_interfaces = Networks::new_with_refreshed_list()
+        .iter()
+        .map(|(name, network)| NetworkInterface {
+            name: name.clone(),
+            received_bytes: network.total_received(),
+            transmitted_bytes: network.total_transmitted(),
+        })
+        .collect();
     let refreshed_at_unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| format!("System clock is before the Unix epoch: {error}"))?
@@ -90,6 +102,7 @@ pub fn snapshot() -> Result<SystemSnapshot, String> {
         operating_system_name: System::name(),
         operating_system_version: System::os_version(),
         hostname: System::host_name(),
+        architecture: System::cpu_arch(),
         cpu_model: system
             .cpus()
             .first()
@@ -103,6 +116,7 @@ pub fn snapshot() -> Result<SystemSnapshot, String> {
         available_memory_bytes,
         memory_usage_percent: percentage(used_memory_bytes, total_memory_bytes),
         disks,
+        network_interfaces,
         refreshed_at_unix_ms,
     })
 }
@@ -112,6 +126,7 @@ pub fn platform_info() -> PlatformInfo {
         operating_system_name: System::name(),
         operating_system_version: System::os_version(),
         hostname: System::host_name(),
+        architecture: System::cpu_arch(),
     }
 }
 
@@ -137,6 +152,7 @@ mod tests {
             operating_system_name: Some("Windows".to_owned()),
             operating_system_version: None,
             hostname: None,
+            architecture: "x86_64".to_owned(),
             cpu_model: None,
             logical_processor_count: None,
             cpu_usage_percent: None,
@@ -152,6 +168,7 @@ mod tests {
                 used_bytes: 25,
                 usage_percent: Some(25.0),
             }],
+            network_interfaces: vec![],
             refreshed_at_unix_ms: 1,
         };
         let value = serde_json::to_value(snapshot).expect("snapshot serializes");
@@ -159,12 +176,15 @@ mod tests {
         assert_eq!(value["totalMemoryBytes"], 0);
         assert_eq!(value["refreshedAtUnixMs"], 1);
         assert_eq!(value["disks"][0]["mountPoint"], "C:\\");
+        assert_eq!(value["architecture"], "x86_64");
+        assert!(value["networkInterfaces"].as_array().is_some());
         assert!(value["cpuUsagePercent"].is_null());
 
         let platform = PlatformInfo {
             operating_system_name: None,
             operating_system_version: None,
             hostname: None,
+            architecture: "x86_64".to_owned(),
         };
         let value = serde_json::to_value(platform).expect("platform info serializes");
         assert!(value.get("operatingSystemVersion").is_some());
