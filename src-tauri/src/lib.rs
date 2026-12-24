@@ -6,7 +6,9 @@ mod gpu_info;
 mod insights;
 mod models;
 mod network_rates;
+mod obs_protocol;
 mod process_monitor;
+mod stream_studio;
 mod system_info;
 
 use crate::database::Database;
@@ -39,6 +41,7 @@ pub fn run() {
                 )
                 .map_err(std::io::Error::other)?;
             app.manage(database);
+            app.manage(stream_studio::StreamStudioManager::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -46,6 +49,24 @@ pub fn run() {
             commands::get_platform_info,
             commands::get_gpu_information,
             commands::get_gaming_dashboard,
+            commands::get_stream_studio_settings,
+            commands::connect_obs,
+            commands::disconnect_obs,
+            commands::get_stream_studio_snapshot,
+            commands::start_obs_stream,
+            commands::stop_obs_stream,
+            commands::start_obs_recording,
+            commands::stop_obs_recording,
+            commands::pause_obs_recording,
+            commands::resume_obs_recording,
+            commands::switch_obs_scene,
+            commands::get_obs_scene_sources,
+            commands::set_obs_scene_source_enabled,
+            commands::set_obs_input_muted,
+            commands::set_obs_input_volume,
+            commands::list_stream_profiles,
+            commands::save_stream_profile,
+            commands::delete_stream_profile,
             commands::get_monitoring_config,
             commands::save_monitoring_config,
             commands::refresh_applications,

@@ -27,7 +27,16 @@ sysinfo = { version = "0.37.2", default-features = false, features = ["system", 
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tauri-plugin-dialog = { version = "=2.8.0", default-features = false, features = ["xdg-portal"] }
 plist = "1.11.0"
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
 winreg = "0.55"
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }

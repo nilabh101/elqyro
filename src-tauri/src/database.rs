@@ -1,8 +1,8 @@
 use crate::models::{
     ApplicationCategory, GameSession, GameSessionStatus, InstallationStatus, LibraryItem,
-    LibraryKind, MonitoringConfig, MostPlayedGame, PerformanceHistory, PerformanceSample,
-    PlaytimeSummary, RunningGameProcess, SessionEvent, SessionStartSource, SmartMode,
-    UnidentifiedProcess, UserPreferences,
+    LibraryKind, MonitoringConfig, MostPlayedGame, ObsConnectionSettings, PerformanceHistory,
+    PerformanceSample, PlaytimeSummary, RunningGameProcess, SessionEvent, SessionStartSource,
+    SmartMode, StreamProfile, UnidentifiedProcess, UserPreferences,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -313,6 +313,114 @@ impl Database {
                 ],
             )
             .map_err(|error| format!("Could not save gaming monitor settings: {error}"))?;
+        Ok(())
+    }
+
+    pub fn obs_connection_settings(&self) -> Result<ObsConnectionSettings, String> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT host, port, allow_remote FROM obs_connection_settings WHERE id = 1",
+                [],
+                |row| {
+                    Ok(ObsConnectionSettings {
+                        host: row.get(0)?,
+                        port: row.get(1)?,
+                        allow_remote: row.get(2)?,
+                        credential_saved: false,
+                    })
+                },
+            )
+            .map_err(|error| format!("Could not read OBS connection settings: {error}"))
+    }
+
+    pub fn save_obs_connection_settings(
+        &self,
+        settings: &ObsConnectionSettings,
+    ) -> Result<(), String> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "UPDATE obs_connection_settings SET host = ?1, port = ?2, allow_remote = ?3, \
+                 updated_at_unix_ms = ?4 WHERE id = 1",
+                params![
+                    settings.host,
+                    settings.port,
+                    settings.allow_remote,
+                    now_unix_ms()?
+                ],
+            )
+            .map_err(|error| format!("Could not save OBS connection settings: {error}"))?;
+        Ok(())
+    }
+
+    pub fn list_stream_profiles(&self) -> Result<Vec<StreamProfile>, String> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare("SELECT profile_json FROM stream_profiles ORDER BY lower(name)")
+            .map_err(|error| format!("Could not prepare the stream profile list: {error}"))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("Could not read stream profiles: {error}"))?;
+        rows.map(|row| {
+            let json = row.map_err(|error| format!("Could not read a stream profile: {error}"))?;
+            serde_json::from_str(&json)
+                .map_err(|error| format!("A saved stream profile is invalid: {error}"))
+        })
+        .collect()
+    }
+
+    pub fn save_stream_profile(&self, profile: &StreamProfile) -> Result<(), String> {
+        let mut profile = profile.clone();
+        profile.updated_at_unix_ms = now_unix_ms()?;
+        let json = serde_json::to_string(&profile)
+            .map_err(|error| format!("Could not encode the stream profile: {error}"))?;
+        let connection = self.lock()?;
+        let name_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM stream_profiles WHERE lower(name) = lower(?1) AND id != ?2)",
+                params![profile.name, profile.id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Could not validate the stream profile name: {error}"))?;
+        if name_exists {
+            return Err("A stream profile with this name already exists.".to_owned());
+        }
+        let profile_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM stream_profiles WHERE id = ?1)",
+                [&profile.id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Could not validate the stream profile: {error}"))?;
+        if !profile_exists {
+            let count: u32 = connection
+                .query_row("SELECT COUNT(*) FROM stream_profiles", [], |row| row.get(0))
+                .map_err(|error| format!("Could not count stream profiles: {error}"))?;
+            if count >= 50 {
+                return Err("A maximum of 50 stream profiles can be saved.".to_owned());
+            }
+        }
+        connection
+            .execute(
+                "INSERT INTO stream_profiles(id, name, profile_json, updated_at_unix_ms) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET \
+                 name = excluded.name, profile_json = excluded.profile_json, \
+                 updated_at_unix_ms = excluded.updated_at_unix_ms",
+                params![profile.id, profile.name, json, profile.updated_at_unix_ms],
+            )
+            .map_err(|error| format!("Could not save the stream profile: {error}"))?;
+        Ok(())
+    }
+
+    pub fn delete_stream_profile(&self, id: &str) -> Result<(), String> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute("DELETE FROM stream_profiles WHERE id = ?1", [id])
+            .map_err(|error| format!("Could not delete the stream profile: {error}"))?;
+        if changed == 0 {
+            return Err("The selected stream profile no longer exists.".to_owned());
+        }
         Ok(())
     }
 
@@ -920,7 +1028,7 @@ fn migrate(connection: &Connection) -> Result<(), String> {
     let mut version = connection
         .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
         .map_err(|error| format!("Could not read database schema version: {error}"))?;
-    if version > 2 {
+    if version > 3 {
         return Err(format!(
             "Database schema version {version} is newer than this application supports."
         ));
@@ -953,6 +1061,22 @@ fn migrate(connection: &Connection) -> Result<(), String> {
         if let Err(error) = connection.execute_batch("PRAGMA user_version = 2; COMMIT;") {
             let _ = connection.execute_batch("ROLLBACK;");
             return Err(format!("Could not commit database migration 2: {error}"));
+        }
+        version = 2;
+    }
+    if version < 3 {
+        connection
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|error| format!("Could not start the database migration: {error}"))?;
+        if let Err(error) =
+            connection.execute_batch(include_str!("../migrations/0003_stream_studio.sql"))
+        {
+            let _ = connection.execute_batch("ROLLBACK;");
+            return Err(format!("Could not apply database migration 3: {error}"));
+        }
+        if let Err(error) = connection.execute_batch("PRAGMA user_version = 3; COMMIT;") {
+            let _ = connection.execute_batch("ROLLBACK;");
+            return Err(format!("Could not commit database migration 3: {error}"));
         }
     }
     Ok(())
@@ -1080,7 +1204,8 @@ mod tests {
     use super::{Database, migrate};
     use crate::models::{
         ApplicationCategory, GameSessionStatus, InstallationStatus, LaunchTarget, LibraryItem,
-        LibraryKind, PerformanceSample, RunningGameProcess, UnidentifiedProcess, UserPreferences,
+        LibraryKind, ObsConnectionSettings, PerformanceSample, RunningGameProcess, StreamProfile,
+        UnidentifiedProcess, UserPreferences,
     };
 
     fn item(id: &str, favorite: bool) -> LibraryItem {
@@ -1154,6 +1279,24 @@ mod tests {
         }
     }
 
+    fn stream_profile(id: &str, name: &str) -> StreamProfile {
+        StreamProfile {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            title: "Test stream".to_owned(),
+            description: String::new(),
+            target_platform: "Local test".to_owned(),
+            resolution: "1920x1080".to_owned(),
+            frame_rate: 60,
+            encoder: "Preference only".to_owned(),
+            recording_location: String::new(),
+            recording_format: "mkv".to_owned(),
+            recording_quality: "High".to_owned(),
+            filename_pattern: String::new(),
+            updated_at_unix_ms: 0,
+        }
+    }
+
     #[test]
     fn migrations_seed_only_the_six_configured_modes() {
         let database = Database::from_connection(
@@ -1174,13 +1317,50 @@ mod tests {
         connection
             .pragma_update(None, "user_version", 1)
             .expect("version one is recorded");
-        migrate(&connection).expect("version two migration succeeds");
+        migrate(&connection).expect("current migrations succeed");
         let database = Database::from_connection(connection).expect("migrated db opens");
         assert_eq!(
             database.monitoring_config().expect("config is initialized"),
             crate::models::MonitoringConfig::default()
         );
         assert_eq!(database.list_smart_modes().expect("modes remain").len(), 6);
+        assert_eq!(
+            database
+                .obs_connection_settings()
+                .expect("OBS settings default")
+                .host,
+            ObsConnectionSettings::default().host
+        );
+    }
+
+    #[test]
+    fn stream_profiles_persist_without_credentials_and_reject_duplicate_names() {
+        let database = Database::from_connection(
+            rusqlite::Connection::open_in_memory().expect("memory database opens"),
+        )
+        .expect("database migrates");
+        let profile = stream_profile("profile-1", "Gaming");
+        database
+            .save_stream_profile(&profile)
+            .expect("profile saves");
+        let profiles = database.list_stream_profiles().expect("profile loads");
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Gaming");
+        assert!(profiles[0].updated_at_unix_ms > 0);
+        assert!(
+            database
+                .save_stream_profile(&stream_profile("profile-2", "gaming"))
+                .is_err()
+        );
+        database
+            .delete_stream_profile("profile-1")
+            .expect("profile deletes");
+        assert!(
+            database
+                .list_stream_profiles()
+                .expect("profile list")
+                .is_empty()
+        );
     }
 
     #[test]

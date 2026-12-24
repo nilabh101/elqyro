@@ -2,7 +2,11 @@ use crate::database::Database;
 use crate::discovery;
 use crate::models::{
     DiscoveryResponse, GamingDashboard, LaunchResult, LaunchTarget, LibraryItem, LibraryKind,
-    ModeRunOutcome, ModeRunReport, MonitoringConfig, SmartMode, UserPreferences,
+    ModeRunOutcome, ModeRunReport, MonitoringConfig, ObsConnectionSettings, SmartMode,
+    StreamProfile, UserPreferences,
+};
+use crate::stream_studio::{
+    ObsConnectionInfo, ObsSceneSource, StreamStudioManager, StreamStudioSnapshot,
 };
 use crate::system_info::{self, PlatformInfo, SystemSnapshot};
 use std::path::Path;
@@ -13,6 +17,142 @@ use tauri::State;
 #[tauri::command]
 pub fn get_system_snapshot() -> Result<SystemSnapshot, String> {
     system_info::snapshot().inspect_err(|error| log::error!("System snapshot failed: {error}"))
+}
+
+#[tauri::command]
+pub async fn get_stream_studio_settings(
+    database: State<'_, Database>,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<ObsConnectionInfo, String> {
+    let settings = database.obs_connection_settings()?;
+    manager.connection_info(settings).await
+}
+
+#[tauri::command]
+pub async fn connect_obs(
+    settings: ObsConnectionSettings,
+    password: Option<String>,
+    remember_password: bool,
+    database: State<'_, Database>,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<ObsConnectionInfo, String> {
+    crate::stream_studio::validate_connection_settings(&settings)?;
+    database.save_obs_connection_settings(&settings)?;
+    manager.connect(settings, password, remember_password).await
+}
+
+#[tauri::command]
+pub async fn disconnect_obs(
+    manager: State<'_, StreamStudioManager>,
+) -> Result<ObsConnectionInfo, String> {
+    Ok(manager.disconnect().await)
+}
+
+#[tauri::command]
+pub async fn get_stream_studio_snapshot(
+    database: State<'_, Database>,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<StreamStudioSnapshot, String> {
+    let settings = database.obs_connection_settings()?;
+    Ok(manager.snapshot(settings).await)
+}
+
+#[tauri::command]
+pub async fn start_obs_stream(manager: State<'_, StreamStudioManager>) -> Result<(), String> {
+    manager.start_stream().await
+}
+
+#[tauri::command]
+pub async fn stop_obs_stream(manager: State<'_, StreamStudioManager>) -> Result<(), String> {
+    manager.stop_stream().await
+}
+
+#[tauri::command]
+pub async fn start_obs_recording(manager: State<'_, StreamStudioManager>) -> Result<(), String> {
+    manager.start_recording().await
+}
+
+#[tauri::command]
+pub async fn stop_obs_recording(manager: State<'_, StreamStudioManager>) -> Result<(), String> {
+    manager.stop_recording().await
+}
+
+#[tauri::command]
+pub async fn pause_obs_recording(manager: State<'_, StreamStudioManager>) -> Result<(), String> {
+    manager.set_recording_paused(true).await
+}
+
+#[tauri::command]
+pub async fn resume_obs_recording(manager: State<'_, StreamStudioManager>) -> Result<(), String> {
+    manager.set_recording_paused(false).await
+}
+
+#[tauri::command]
+pub async fn switch_obs_scene(
+    scene_name: String,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<(), String> {
+    manager.switch_scene(&scene_name).await
+}
+
+#[tauri::command]
+pub async fn get_obs_scene_sources(
+    scene_name: String,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<Vec<ObsSceneSource>, String> {
+    manager.scene_sources(&scene_name).await
+}
+
+#[tauri::command]
+pub async fn set_obs_scene_source_enabled(
+    scene_name: String,
+    scene_item_id: u64,
+    enabled: bool,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<(), String> {
+    manager
+        .set_source_enabled(&scene_name, scene_item_id, enabled)
+        .await
+}
+
+#[tauri::command]
+pub async fn set_obs_input_muted(
+    input_name: String,
+    muted: bool,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<(), String> {
+    manager.set_input_muted(&input_name, muted).await
+}
+
+#[tauri::command]
+pub async fn set_obs_input_volume(
+    input_name: String,
+    volume_multiplier: f64,
+    manager: State<'_, StreamStudioManager>,
+) -> Result<(), String> {
+    manager
+        .set_input_volume(&input_name, volume_multiplier)
+        .await
+}
+
+#[tauri::command]
+pub fn list_stream_profiles(database: State<'_, Database>) -> Result<Vec<StreamProfile>, String> {
+    database.list_stream_profiles()
+}
+
+#[tauri::command]
+pub fn save_stream_profile(
+    mut profile: StreamProfile,
+    database: State<'_, Database>,
+) -> Result<(), String> {
+    validate_stream_profile(&profile)?;
+    profile.name = profile.name.trim().to_owned();
+    database.save_stream_profile(&profile)
+}
+
+#[tauri::command]
+pub fn delete_stream_profile(id: String, database: State<'_, Database>) -> Result<(), String> {
+    database.delete_stream_profile(&id)
 }
 
 #[tauri::command]
@@ -275,6 +415,46 @@ fn validate_executable(path: &str) -> Result<std::path::PathBuf, String> {
         return Err("Only verified Windows executables can be launched.".to_owned());
     }
     Ok(executable)
+}
+
+fn validate_stream_profile(profile: &StreamProfile) -> Result<(), String> {
+    if profile.id.is_empty()
+        || profile.id.len() > 80
+        || !profile
+            .id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        return Err("The stream profile identifier is invalid.".to_owned());
+    }
+    let text_fields = [
+        ("name", profile.name.as_str(), 80),
+        ("title", profile.title.as_str(), 200),
+        ("description", profile.description.as_str(), 2_000),
+        ("target platform", profile.target_platform.as_str(), 80),
+        ("resolution", profile.resolution.as_str(), 40),
+        ("encoder", profile.encoder.as_str(), 80),
+        (
+            "recording location",
+            profile.recording_location.as_str(),
+            1_000,
+        ),
+        ("recording format", profile.recording_format.as_str(), 40),
+        ("recording quality", profile.recording_quality.as_str(), 80),
+        ("filename pattern", profile.filename_pattern.as_str(), 120),
+    ];
+    for (field, value, max_length) in text_fields {
+        if value.len() > max_length || value.chars().any(char::is_control) {
+            return Err(format!("The stream profile {field} is invalid."));
+        }
+    }
+    if profile.name.trim().is_empty() {
+        return Err("Enter a name for the stream profile.".to_owned());
+    }
+    if ![24, 30, 50, 60, 120].contains(&profile.frame_rate) {
+        return Err("Choose a supported frame rate: 24, 30, 50, 60, or 120 FPS.".to_owned());
+    }
+    Ok(())
 }
 
 fn now_unix_ms() -> Result<i64, String> {

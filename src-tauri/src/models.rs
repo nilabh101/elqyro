@@ -186,6 +186,45 @@ impl Default for MonitoringConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ObsConnectionSettings {
+    pub host: String,
+    pub port: u16,
+    pub allow_remote: bool,
+    #[serde(default)]
+    pub credential_saved: bool,
+}
+
+impl Default for ObsConnectionSettings {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_owned(),
+            port: 4455,
+            allow_remote: false,
+            credential_saved: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamProfile {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub target_platform: String,
+    pub resolution: String,
+    pub frame_rate: u16,
+    pub encoder: String,
+    pub recording_location: String,
+    pub recording_format: String,
+    pub recording_quality: String,
+    pub filename_pattern: String,
+    pub updated_at_unix_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningGameProcess {
